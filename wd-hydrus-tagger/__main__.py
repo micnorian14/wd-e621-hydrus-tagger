@@ -336,6 +336,11 @@ class DefaultRunGroup(click.Group):
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"], "max_content_width": 100}
 
 
+class ColoredHelpContext(click.Context):
+    """Contexts that colour --help with the console palette (see console.ColoredHelpFormatter)."""
+    formatter_class = console.ColoredHelpFormatter
+
+
 @click.group(cls=DefaultRunGroup, context_settings=CONTEXT_SETTINGS)
 def cli():
     """Tag Hydrus files with an AI tagging model.
@@ -1115,6 +1120,10 @@ cli.add_command(run_cmd)
 cli.add_command(evaluate)
 cli.add_command(evaluate_api)
 cli.add_command(evaluate_api_batch)
+
+# Subcommands make their contexts with their own context_class, so set it on every command.
+for _command in (cli, *cli.commands.values()):
+    _command.context_class = ColoredHelpContext
 
 
 if __name__ == '__main__':

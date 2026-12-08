@@ -26,6 +26,10 @@ YELLOW = "\x1b[33m"
 RED = "\x1b[31m"
 CYAN = "\x1b[1;36m"
 BRIGHT_YELLOW = "\x1b[93m"
+BOLD = "\x1b[1m"  # help: the program name on the usage line (typer's usage style)
+BOLD_GREEN = "\x1b[1;32m"  # help: short options such as -h (typer's switch style)
+BOLD_YELLOW = "\x1b[1;33m"  # help: metavars such as TEXT or [INPUT] (typer's types style)
+DIM = "\x1b[2m"  # help: the "[config: ..., default ...]" hints (typer's default style)
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 # Numbers and quoted text, as Rich's ReprHighlighter colours them.
 _HIGHLIGHT_RE = re.compile(r"(?P<str>'[^']*')|(?P<number>(?<![\w.])-?[0-9]+\.?[0-9]*\b)")
@@ -300,3 +304,118 @@ class Progress:
             self.stream.write("\n")
             self.stream.flush()
             self._drawn = False
+
+
+# --- Coloured --help -------------------------------------------------------
+# Same layout as click's plain help, with colours added afterwards, so the
+# text and the wrapping are exactly the same as without colour. The colours
+# follow typer's --help (what hydrus-video-deduplicator shows):
+#   "Usage:" yellow, the program name bold, metavars bold yellow,
+#   long options and command names bold cyan, short options bold green,
+#   "[config: ..., default ...]" hints dim; section headings blue, like the
+#   startup labels ("Input:", "Model:", ...).
+
+_HELP_FLAG_RE = re.compile(r"--[\w-]+|(?<![\w-])-[A-Za-z0-9](?![\w-])")
+_HELP_METAVAR_RE = re.compile(r"\[[^\]\s]+\](?:\.\.\.)?|(?<![\w\[<])[A-Z][A-Z0-9_]*(?![\w\]>])")
+_HELP_CONFIG_HINT_RE = re.compile(r"\[config:[^\]]*\]", re.S)
+
+
+def _paint_help(text, color):
+    return f"{color}{text}{RESET}" if text else text
+
+
+def _color_metavars(text):
+    """Metavars bold yellow, everything else unchanged."""
+    return _HELP_METAVAR_RE.sub(lambda m: BOLD_YELLOW + m.group(0) + RESET, text)
+
+
+def _color_option_column(text):
+    """Left column of the Options list: flags and their metavars."""
+    out, pos = [], 0
+    for m in _HELP_FLAG_RE.finditer(text):
+        out.append(_color_metavars(text[pos:m.start()]))
+        flag = m.group(0)
+        out.append(_paint_help(flag, CYAN if flag.startswith("--") else BOLD_GREEN))
+        pos = m.end()
+    out.append(_color_metavars(text[pos:]))
+    return "".join(out)
+
+
+def _color_usage(text, prog):
+    """Usage line(s): 'Usage:' yellow, program name bold, metavars bold yellow."""
+    label = "Usage:"
+    start = text.find(label)
+    if start < 0:
+        return text
+    head, rest = text[:start], text[start + len(label):]
+    prog_at = rest.find(prog) if prog else -1
+    if prog_at < 0:
+        return head + _paint_help(label, YELLOW) + _color_metavars(rest)
+    before = rest[:prog_at]
+    after = rest[prog_at + len(prog):]
+    return (head + _paint_help(label, YELLOW) + before + _paint_help(prog, BOLD)
+            + _color_metavars(after))
+
+
+class ColoredHelpFormatter(click.HelpFormatter):
+    """click's help formatter, coloured with the console palette when colours are on."""
+
+    def write_usage(self, prog, args="", prefix=None):
+        start = len(self.buffer)
+        super().write_usage(prog, args, prefix)
+        if color_enabled():
+            chunk = "".join(self.buffer[start:])
+            self.buffer[start:] = [_color_usage(chunk, prog)]
+
+    def write_heading(self, heading):
+        start = len(self.buffer)
+        super().write_heading(heading)
+        if color_enabled():
+            chunk = "".join(self.buffer[start:])
+            label = f"{heading}:"
+            self.buffer[start:] = [chunk.replace(label, _paint_help(label, BLUE), 1)]
+        self._section = heading
+
+    def write_dl(self, rows, col_max=30, col_spacing=2):
+        if not color_enabled():
+            return super().write_dl(rows, col_max, col_spacing)
+        rows = list(rows)
+        widths = click.formatting.measure_table(rows)
+        if len(widths) != 2:
+            raise TypeError("Expected two columns for definition list")
+        first_col = min(widths[0], col_max) + col_spacing
+        commands = getattr(self, "_section", None) == "Commands"
+
+        colored_rows = []
+        for first, second in click.formatting.iter_rows(rows, len(widths)):
+            if commands:
+                colored_first = _paint_help(first, CYAN)
+            elif _HELP_FLAG_RE.search(first):
+                colored_first = _color_option_column(first)
+            else:
+                colored_first = _color_metavars(first)  # an argument such as HASH
+            colored_rows.append((first, colored_first, second))
+
+        for first, colored_first, second in colored_rows:
+            self.write(f"{'':>{self.current_indent}}{colored_first}")
+            if not second:
+                self.write("\n")
+                continue
+            if click.formatting.term_len(first) <= first_col - col_spacing:
+                self.write(" " * (first_col - click.formatting.term_len(first)))
+            else:
+                self.write("\n")
+                self.write(" " * (first_col + self.current_indent))
+
+            text_width = max(self.width - first_col - 2, 10)
+            wrapped_text = click.formatting.wrap_text(second, text_width, preserve_paragraphs=True)
+            wrapped_text = _HELP_CONFIG_HINT_RE.sub(
+                lambda m: _paint_help(m.group(0), DIM), wrapped_text)
+            lines = wrapped_text.splitlines()
+
+            if lines:
+                self.write(f"{lines[0]}\n")
+                for line in lines[1:]:
+                    self.write(f"{'':>{first_col + self.current_indent}}{line}\n")
+            else:
+                self.write("\n")
