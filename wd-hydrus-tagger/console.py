@@ -184,6 +184,38 @@ def console_width():
     return max(20, shutil.get_terminal_size((80, 20)).columns - 1)
 
 
+# Progress bar speed smoothing, the same as hydrus-video-deduplicator's TQDM_SMOOTHING:
+# an exponential moving average over roughly the last ~20 files, so the rate follows real
+# changes but doesn't jump with every slow or fast file.
+RATE_SMOOTHING = 0.05
+
+
+class _EMA:
+    """Exponential moving average with tqdm's bias correction."""
+
+    def __init__(self, smoothing):
+        self.alpha = smoothing
+        self.last = 0.0
+        self.calls = 0
+
+    def __call__(self, x=None):
+        if x is None:
+            return self.last / (1 - (1 - self.alpha) ** self.calls) if self.calls else self.last
+        beta = 1 - self.alpha
+        self.last = self.alpha * x + beta * self.last
+        self.calls += 1
+        return self.last / (1 - beta ** self.calls)
+
+
+def rate_text(rate):
+    """'2.33file/s', or '1.43s/file' when slower than one a second; '?file/s' before the first file."""
+    if not rate:
+        return "?file/s"
+    if rate < 1:
+        return f"{1 / rate:.2f}s/file"
+    return f"{rate:.2f}file/s"
+
+
 class Progress:
     """A one-line progress bar that redraws in place.
 
@@ -208,6 +240,10 @@ class Progress:
         self.started = time.monotonic()
         self.done = 0
         self.counts = {"tagged": 0, "skipped": 0, "failed": 0}
+        self._ema_dn = _EMA(RATE_SMOOTHING)
+        self._ema_dt = _EMA(RATE_SMOOTHING)
+        self._rate_pos = 0
+        self._rate_time = self.started
         self._last_draw = None
         self._last_len = 0
         self._drawn = False
@@ -224,7 +260,20 @@ class Progress:
         """Count one finished file: outcome is 'tagged', 'skipped' or 'failed'."""
         self.done += 1
         self.counts[outcome] += 1
+        # Rate sample: files the bar counts since the last sample, over the time they took.
+        pos = self.position()
+        now = time.monotonic()
+        if pos > self._rate_pos and now > self._rate_time:
+            self._ema_dn(pos - self._rate_pos)
+            self._ema_dt(now - self._rate_time)
+            self._rate_pos = pos
+            self._rate_time = now
         self.draw()
+
+    def rate(self):
+        """Smoothed files per second, or None before the first file."""
+        dt = self._ema_dt()
+        return self._ema_dn() / dt if dt else None
 
     def position(self):
         return self.counts["tagged"] if self.count_tagged_only else self.done
@@ -235,10 +284,11 @@ class Progress:
             pos = min(pos, self.total)
         fraction = pos / self.total if self.total else 1.0
         elapsed = time.monotonic() - self.started
+        rate = rate_text(self.rate())
         if pos and pos < self.total:
-            timing = f"{duration(elapsed)} (~{duration(elapsed / pos * (self.total - pos))} left)"
+            timing = f"{duration(elapsed)} (~{duration(elapsed / pos * (self.total - pos))} left, {rate})"
         else:
-            timing = duration(elapsed)
+            timing = f"{duration(elapsed)} ({rate})"
         counts = f"ok {self.counts['tagged']}"
         if self.counts["skipped"]:
             counts += f" skip {self.counts['skipped']}"
@@ -260,7 +310,9 @@ class Progress:
             counts += f" skip {c['skipped']}{self.counts['skipped']}{RESET}"
         if self.counts["failed"]:
             counts += f" fail {c['failed']}{self.counts['failed']}{RESET}"
-        timing = re.sub(r"\d+:\d\d(:\d\d)?", lambda m: BRIGHT_YELLOW + m.group(0) + RESET, timing)
+        # Times and the rate in bright yellow, as in hydrus-video-deduplicator.
+        timing = re.sub(r"\d+:\d\d(:\d\d)?|(?:\?|[\d.]+)(?:file/s|s/file)",
+                        lambda m: BRIGHT_YELLOW + m.group(0) + RESET, timing)
         info = (f"{CYAN}{pos}{RESET}/{CYAN}{self.total}{RESET} {CYAN}{int(fraction * 100)}%{RESET}"
                 f" | {counts} | {timing}")
         if bar_width >= 6:
