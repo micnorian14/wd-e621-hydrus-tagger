@@ -35,6 +35,36 @@ def check_input_layout(shape):
     if len(shape) == 4 and shape[1] == 3 and shape[3] != 3:
         raise click.ClickException(CHANNELS_FIRST_MESSAGE)
 
+
+def cuda_options(gpu_memory_limit=None):
+    """Graphics card settings for onnxruntime. gpu_memory_limit is in GB; 0 or None means no limit.
+
+    kSameAsRequested makes onnxruntime take only the memory it needs instead of
+    doubling its reserve each time it grows.
+    """
+    options = {'arena_extend_strategy': 'kSameAsRequested'}
+    if gpu_memory_limit:
+        options['gpu_mem_limit'] = str(int(float(gpu_memory_limit) * 1024 ** 3))
+    return options
+
+
+def scores_by_name(names, scores, ratingsflag, numberofratings):
+    """Pair each tag name with its score: (ratings, tags), or (None, tags) for models without ratings.
+
+    Same result as building a pandas table of names and scores and turning it
+    into dicts, only faster.
+    """
+    values = scores.tolist()
+    if len(values) != len(names):
+        raise ValueError(f"Length of values ({len(values)}) does not match length of index ({len(names)})")
+    if ratingsflag:
+        # first X items are for rating, the rest are regular tags
+        ratings = dict(zip(names[:numberofratings], values[:numberofratings]))
+        tags = dict(zip(names[numberofratings:], values[numberofratings:]))
+        return ratings, tags
+    return None, dict(zip(names, values))  # all tags are regular tags
+
+
 use_cpu = True
 
 if use_cpu:
@@ -69,7 +99,7 @@ class WaifuDiffusionInterrogator:
         tags_file = Path('./model/' + self.folder + '/' + self.tags_file)
         return model_file, tags_file
 
-    def load(self, cpu=True) -> None:
+    def load(self, cpu=True, gpu_memory_limit=None) -> None:
         model_file, tags_file = self.findpaths()
         debug(f"DEBUG: model path = {model_file}")
         debug(f"DEBUG: model exists = {model_file.exists()}")
@@ -99,7 +129,7 @@ class WaifuDiffusionInterrogator:
             click.echo(repr(e))
             raise
 
-        providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
+        providers = [('CUDAExecutionProvider', cuda_options(gpu_memory_limit)), 'CPUExecutionProvider']
         if cpu:
             providers.pop(0)
         debug(f"DEBUG: using providers = {providers}")
@@ -137,6 +167,13 @@ class WaifuDiffusionInterrogator:
         # thanks, SmilingWolf!
         # https://huggingface.co/spaces/SmilingWolf/wd-v1-4-tags/blob/main/app.py
 
+        return self.predict(self.prepare(image))
+
+    def prepare(self, image: Image) -> np.ndarray:
+        """Turn an image into the model's input (a batch of one). Safe to call from a background thread."""
+        if not hasattr(self, 'model') or self.model is None:
+            self.load()
+
         # convert an image to fit the model
         _, height, _, _ = self.model.get_inputs()[0].shape
 
@@ -154,22 +191,21 @@ class WaifuDiffusionInterrogator:
         image = dbimutils.smart_resize(image, height)
         image = image.astype(np.float32)
         image = np.expand_dims(image, 0)
+        return image
+
+    def predict(self, image: np.ndarray) -> tuple[dict[str, float] | None, dict[str, float]]:
+        """Run the model on an input from prepare(). Returns (ratings, tags) with their scores."""
+        if not hasattr(self, 'model') or self.model is None:
+            self.load()
 
         # evaluate model
         input_name = self.model.get_inputs()[0].name
         label_name = self.model.get_outputs()[0].name
         confidents = self.model.run([label_name], {input_name: image})[0]
 
-        tags = self.tags[:][['name']]
-        tags['confidents'] = confidents[0]
-        if self.ratingsflag:
-            # first X items are for rating
-            ratings = dict(tags[:self.numberofratings].values)
+        return scores_by_name(self.tag_names(), confidents[0], self.ratingsflag, self.numberofratings)
 
-            # rest are regular tags
-            tags = dict(tags[self.numberofratings:].values)
-        else: 
-            tags = dict(tags.values) # all tags are regular tags
-            ratings = None
-
-        return ratings, tags
+    def tag_names(self) -> list[str]:
+        if getattr(self, '_tag_names', None) is None:
+            self._tag_names = self.tags['name'].tolist()
+        return self._tag_names

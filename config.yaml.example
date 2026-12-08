@@ -23,6 +23,7 @@ model: "wd-v1-4-vit-tagger-v2"
 threshold: 0.35
 max_tags: 150
 cpu: false
+gpu_memory_limit: 4                  # GB of graphics card memory, 0 = no limit
 ratings_only: false
 keep_underscores: false
 marker_style: tagger                 # tagger or legacy

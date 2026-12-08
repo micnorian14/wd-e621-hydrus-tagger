@@ -51,6 +51,12 @@ class RecognizeLegacyUnitTests(unittest.TestCase):
 class FakeIntegrator:
     def get_providers(self):
         return ["CPUExecutionProvider"]
+    def prepare(self, image):
+        return image
+
+    def predict(self, image):
+        return self.interrogate(image)
+
     def interrogate(self, image):
         return {"explicit": 0.9}, {"1girl": 0.9}
 

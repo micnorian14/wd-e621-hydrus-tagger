@@ -55,6 +55,12 @@ class DeletedMarkerSkipTests(unittest.TestCase):
 
 
 class FakeIntegrator:
+    def prepare(self, image):
+        return image
+
+    def predict(self, image):
+        return self.interrogate(image)
+
     def interrogate(self, image):
         return {"explicit": 0.9}, {"long_hair": 0.95, "1girl": 0.9}
 

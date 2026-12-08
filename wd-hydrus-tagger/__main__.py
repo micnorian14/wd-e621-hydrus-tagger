@@ -6,12 +6,10 @@ from io import BytesIO
 
 import click
 import hydrus_api
-import imageio.v3 as iio
-import numpy as np
 import yaml
 from PIL import Image, ImageFile
 
-from . import console, hydrus_safety, interrogate, resume_check
+from . import console, frames, hydrus_safety, interrogate, prefetch, resume_check
 from .hydrus_safety import SafetyError
 
 Image.MAX_IMAGE_PIXELS = None
@@ -22,6 +20,9 @@ DEFAULT_HOST = "http://127.0.0.1:45869"
 DEFAULT_TAG_SERVICE = "A.I. Tags"
 DEFAULT_INPUT = "input.txt"
 MODES = ("auto", "tags", "hashes")
+# Most graphics card memory (GB) the model may use. Enough for every supported
+# model, and it keeps the model from taking memory other programs need.
+DEFAULT_GPU_MEMORY_LIMIT = 4
 
 # Built-in retry: wait 3 s, then 6, 12, ... up to 60 s between tries. Give up
 # after this many failures in a row with no file finished in between, so an
@@ -68,6 +69,19 @@ def to_limit(value):
         raise click.UsageError(f"limit must be a whole number, 0 for no limit (got {value!r})") from None
     if number < 0:
         raise click.UsageError(f"limit can't be negative (got {number})")
+    return number
+
+
+def to_gpu_memory_limit(value):
+    """Read the gpu_memory_limit setting in GB. 0, blank or "none" means no limit."""
+    if value is None or (isinstance(value, str) and value.strip().lower() in ("", "none", "no", "off")):
+        return 0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise click.UsageError(f"gpu_memory_limit must be a number of GB, 0 for no limit (got {value!r})") from None
+    if number < 0:
+        raise click.UsageError(f"gpu_memory_limit can't be negative (got {number:g})")
     return number
 
 
@@ -170,7 +184,7 @@ def debug(msg):
     interrogate.session_debug.append(msg)
 
 
-def load_model(model, cpu):
+def load_model(model, cpu, gpu_memory_limit=0):
     """Read model/<model>/info.json and load the model. Returns (modelinfo, interrogator)."""
     if not os.path.isfile('./model/' + model + '/info.json'):
         raise click.ClickException(f"info.json not found in model folder 'model/{model}'!")
@@ -187,7 +201,7 @@ def load_model(model, cpu):
         modelinfo['numberofratings'],
         repo_id=modelinfo['source'],
     )
-    integerator.load(cpu)
+    integerator.load(cpu, gpu_memory_limit)
     return modelinfo, integerator
 
 
@@ -216,7 +230,7 @@ def provider_name(integerator, cpu):
     return "CPU" if cpu else "CPU (GPU not available)"
 
 
-def common_settings(config, cpu, model, threshold, max_tags, keep_underscores=None, marker_style=None, allow_readding_deleted_tags=None, recognize_legacy_marker=None):
+def common_settings(config, cpu, model, threshold, max_tags, keep_underscores=None, marker_style=None, allow_readding_deleted_tags=None, recognize_legacy_marker=None, gpu_memory_limit=None):
     """Settings shared by every command: CLI flag, then config.yaml, then built-in default."""
     settings = {
         "cpu": to_bool(resolve(cpu, "cpu", False, config)),
@@ -228,6 +242,7 @@ def common_settings(config, cpu, model, threshold, max_tags, keep_underscores=No
     }
     settings["allow_readding_deleted_tags"] = to_bool(resolve(allow_readding_deleted_tags, "allow_readding_deleted_tags", False, config))
     settings["recognize_legacy_marker"] = to_bool(resolve(recognize_legacy_marker, "recognize_legacy_marker", True, config))
+    settings["gpu_memory_limit"] = to_gpu_memory_limit(resolve(gpu_memory_limit, "gpu_memory_limit", DEFAULT_GPU_MEMORY_LIMIT, config))
     # Writing the old-style marker but not recognizing it would re-tag the same files forever.
     settings["legacy_marker_forced"] = settings["marker_style"] == "legacy" and not settings["recognize_legacy_marker"]
     if settings["legacy_marker_forced"]:
@@ -245,9 +260,9 @@ def common_settings(config, cpu, model, threshold, max_tags, keep_underscores=No
     return settings
 
 
-def api_settings(config, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, keep_underscores=None, marker_style=None, allow_readding_deleted_tags=None, recognize_legacy_marker=None):
+def api_settings(config, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, keep_underscores=None, marker_style=None, allow_readding_deleted_tags=None, recognize_legacy_marker=None, gpu_memory_limit=None):
     """Settings for the Hydrus commands."""
-    settings = common_settings(config, cpu, model, threshold, max_tags, keep_underscores=keep_underscores, marker_style=marker_style, allow_readding_deleted_tags=allow_readding_deleted_tags, recognize_legacy_marker=recognize_legacy_marker)
+    settings = common_settings(config, cpu, model, threshold, max_tags, keep_underscores=keep_underscores, marker_style=marker_style, allow_readding_deleted_tags=allow_readding_deleted_tags, recognize_legacy_marker=recognize_legacy_marker, gpu_memory_limit=gpu_memory_limit)
     settings["token"] = resolve(token, "token", None, config)
     if not settings["token"]:
         raise click.UsageError("API token required. Set 'token' in config.yaml or pass --token")
@@ -367,6 +382,9 @@ HELP = {
     "threshold": f"Lowest score (0-1) a tag needs to be kept. [config: threshold, default {DEFAULT_THRESHOLD}]",
     "max_tags": f"Most content tags per file, best scores first. [config: max_tags, default {hydrus_safety.DEFAULT_MAX_TAGS}]",
     "cpu": "Run the model on the processor or the graphics card (GPU falls back to CPU if unavailable). [config: cpu, default --gpu]",
+    "gpu_memory_limit": (
+    "Most graphics card memory the model may use, in GB. 0 = no limit. "
+    f"[config: gpu_memory_limit, default {DEFAULT_GPU_MEMORY_LIMIT}]"),
     "ratings_only": "Only add the rating tag, no content tags. Existing tags are never removed. [config: ratings_only, default off]",
     "privacy": "Hide or show each file's tags in the console. [config: privacy, default --privacy]",
     "allow_my_tags": "Allow writing to Hydrus's built-in 'my tags' service (blocked by default).",
@@ -405,12 +423,13 @@ HELP = {
 )
 @click.option("--marker-style", type=click.Choice(hydrus_safety.MARKER_STYLES, case_sensitive=False), default=None, help=HELP["marker_style"])
 @click.option("--allow-readding-deleted-tags/--no-allow-readding-deleted-tags", default=None, help=HELP["allow_readding_deleted_tags"])
-def evaluate(filename, cpu, model, threshold, max_tags, verbose, keep_underscores, marker_style, allow_readding_deleted_tags):
+@click.option("--gpu-memory-limit", type=float, default=None, help=HELP["gpu_memory_limit"])
+def evaluate(filename, cpu, model, threshold, max_tags, verbose, keep_underscores, marker_style, allow_readding_deleted_tags, gpu_memory_limit):
     """Tag one image file on disk and print the tags. Nothing is sent to Hydrus."""
     config = load_config()
     apply_verbose(verbose, config)
-    settings = common_settings(config, cpu, model, threshold, max_tags, keep_underscores=keep_underscores, marker_style=marker_style, allow_readding_deleted_tags=allow_readding_deleted_tags)
-    modelinfo, integerator = load_model(settings["model"], settings["cpu"])
+    settings = common_settings(config, cpu, model, threshold, max_tags, keep_underscores=keep_underscores, marker_style=marker_style, allow_readding_deleted_tags=allow_readding_deleted_tags, gpu_memory_limit=gpu_memory_limit)
+    modelinfo, integerator = load_model(settings["model"], settings["cpu"], settings["gpu_memory_limit"])
     image = Image.open(filename)
     ratings, tag_scores = integerator.interrogate(image)
     rating, content, _ = build_tags(modelinfo, ratings, tag_scores, settings["threshold"], settings["max_tags"], False, keep_underscores=settings["keep_underscores"], marker_style=settings["marker_style"])
@@ -440,16 +459,17 @@ def evaluate(filename, cpu, model, threshold, max_tags, verbose, keep_underscore
 @click.option("--marker-style", type=click.Choice(hydrus_safety.MARKER_STYLES, case_sensitive=False), default=None, help=HELP["marker_style"])
 @click.option("--allow-readding-deleted-tags/--no-allow-readding-deleted-tags", default=None, help=HELP["allow_readding_deleted_tags"])
 @click.option("--recognize-legacy-marker/--no-recognize-legacy-marker", default=None, help=HELP["recognize_legacy_marker"])
-def evaluate_api(hash, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, dry_run, allow_my_tags, verbose, keep_underscores, marker_style, allow_readding_deleted_tags, recognize_legacy_marker):
+@click.option("--gpu-memory-limit", type=float, default=None, help=HELP["gpu_memory_limit"])
+def evaluate_api(hash, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, dry_run, allow_my_tags, verbose, keep_underscores, marker_style, allow_readding_deleted_tags, recognize_legacy_marker, gpu_memory_limit):
     """Tag one file in Hydrus, given its sha256 hash."""
     file_hash = hydrus_safety.normalize_hash(hash)
     if file_hash is None:
         raise click.UsageError(f"'{hash}' is not a sha256 hash (64 hex characters)")
     config = load_config()
     apply_verbose(verbose, config)
-    settings = api_settings(config, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, keep_underscores=keep_underscores, marker_style=marker_style, allow_readding_deleted_tags=allow_readding_deleted_tags, recognize_legacy_marker=recognize_legacy_marker)
+    settings = api_settings(config, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, keep_underscores=keep_underscores, marker_style=marker_style, allow_readding_deleted_tags=allow_readding_deleted_tags, recognize_legacy_marker=recognize_legacy_marker, gpu_memory_limit=gpu_memory_limit)
 
-    modelinfo, integerator = load_model(settings["model"], settings["cpu"])
+    modelinfo, integerator = load_model(settings["model"], settings["cpu"], settings["gpu_memory_limit"])
     if settings["ratings_only"] and not modelinfo['ratingsflag']:
         raise click.UsageError("--ratings-only set, but model does not support ratings!")
     client, service = connect(settings, allow_my_tags)
@@ -497,6 +517,7 @@ BATCH_PARAMS = [
     click.option("--host", default=None, help=HELP["host"]),
     click.option("--tag-service", default=None, help=HELP["tag_service"]),
     click.option("--cpu/--gpu", default=None, help=HELP["cpu"]),
+    click.option("--gpu-memory-limit", type=float, default=None, help=HELP["gpu_memory_limit"]),
     click.option("--privacy/--show-tags", default=None, help=HELP["privacy"]),
     click.option("--allow-my-tags", is_flag=True, help=HELP["allow_my_tags"]),
     click.option("--verbose/--no-verbose", default=None, help=HELP["verbose"]),
@@ -539,11 +560,11 @@ def evaluate_api_batch(**kwargs):
 
 
 def batch_settings(config, input_path, mode, tags_flag, model, threshold, max_tags, limit, skip_tagged,
-                   ratings_only, dry_run, retry, skip_resume, token, host, tag_service, cpu, privacy, allow_my_tags, verbose, keep_underscores=None, marker_style=None, allow_readding_deleted_tags=None, recognize_legacy_marker=None):
+                   ratings_only, dry_run, retry, skip_resume, token, host, tag_service, cpu, privacy, allow_my_tags, verbose, keep_underscores=None, marker_style=None, allow_readding_deleted_tags=None, recognize_legacy_marker=None, gpu_memory_limit=None):
     """Every batch setting, from flags first, then config.yaml, then defaults.
     Also reads the input file, so mistakes stop the run before Hydrus is contacted."""
     apply_verbose(verbose, config)
-    settings = api_settings(config, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, keep_underscores=keep_underscores, marker_style=marker_style, allow_readding_deleted_tags=allow_readding_deleted_tags, recognize_legacy_marker=recognize_legacy_marker)
+    settings = api_settings(config, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, keep_underscores=keep_underscores, marker_style=marker_style, allow_readding_deleted_tags=allow_readding_deleted_tags, recognize_legacy_marker=recognize_legacy_marker, gpu_memory_limit=gpu_memory_limit)
 
     if tags_flag:
         if mode is not None and mode.lower() != "tags":
@@ -742,7 +763,7 @@ def run_batch(settings, skip_resume, state):
         debug("DEBUG: no previous batch found; starting fresh")
 
     # The model is loaded once per run, not again on every retry.
-    model_key = (settings["model"], settings["cpu"])
+    model_key = (settings["model"], settings["cpu"], settings["gpu_memory_limit"])
     if state.get("model") and state["model"][0] == model_key:
         modelinfo, integerator = state["model"][1]
     else:
@@ -750,7 +771,7 @@ def run_batch(settings, skip_resume, state):
             console.info("Resume:", resume_note)
             resume_note = None
         click.echo(console.paint(f"Loading model {settings['model']} ...", console.BLUE))
-        modelinfo, integerator = load_model(settings["model"], settings["cpu"])
+        modelinfo, integerator = load_model(settings["model"], settings["cpu"], settings["gpu_memory_limit"])
         state["model"] = (model_key, (modelinfo, integerator))
         console.info("Model:", f"{settings['model']} on {provider_name(integerator, settings['cpu'])}")
     if resume_note:
@@ -939,62 +960,78 @@ def run_batch(settings, skip_resume, state):
             include_deleted=not settings["allow_readding_deleted_tags"],
         )
 
-    with progress:
-        for hash in hashes:
+    def prepare(hash):
+        """Everything for one file up to the model: Hydrus metadata, checks,
+        download, decoding and resizing. Runs ahead on background threads and
+        only reads from Hydrus. Returns a dict the main loop below finishes, in order."""
+        # Metadata first: it confirms Hydrus really has this exact file
+        # (non-null file_id) before anything is downloaded or written.
+        # Full metadata (with tags) is only needed for --skip-tagged.
+        try:
+            metadata = client.get_file_metadata(
+                hashes=[hash],
+                only_return_basic_information=not skip_tagged,
+                include_services_object=False,
+            )
+        except CONNECTION_ERRORS:
+            # Hydrus is gone or busy: stop the batch (and retry, if on)
+            # rather than marking every remaining file as failed.
+            raise
+        except Exception as e:
+            return {"status": f"failed to fetch metadata from Hydrus: {e}"}
+        file_meta, reason = hydrus_safety.metadata_row_for_hash(metadata, hash)
+        if file_meta is None:
+            return {"status": f"skipped: {reason}"}
+        num_frames = file_meta.get("num_frames")
+        ext = (file_meta.get("ext") or "").lower()
+
+        # Skip files that already have this model's AI-generated marker
+        if skip_tagged and already_ai_tagged(file_meta):
+            return {"status": "already ai-tagged"}
+
+        # Skip formats that hang or aren't useful to tag
+        if ext in (".swf", ".fla", ".flash"):
+            return {"status": f"unsupported format {ext}"}
+
+        try:
+            file = client.get_file(hash).content
+        except CONNECTION_ERRORS:
+            raise
+        except Exception as e:
+            return {"status": f"failed to fetch from Hydrus: {e}"}
+
+        if num_frames is None:
+            try:
+                return {"image": integerator.prepare(Image.open(BytesIO(file)))}
+            except Exception as e:
+                return {"status": f"unsupported file: {e}"}
+
+        # Multi-frame (video / animated): ("frame", input), ("unread", index, error)
+        # or ("error", exception) for each sampled frame, in order.
+        frames_indexes = frames.sample_indexes(num_frames)
+        parts = []
+        try:
+            for index, frame, error in frames.read_frames(file, ext, frames_indexes):
+                if frame is None:
+                    parts.append(("unread", index, error))
+                    continue
+                parts.append(("frame", integerator.prepare(Image.fromarray(frame))))
+        except Exception as e:
+            parts.append(("error", e))
+        return {"frames": parts}
+
+    with progress, prefetch.OrderedPrefetcher(hashes, prepare) as prepared_files:
+        for hash, prepared in prepared_files:
             detail(" processing: " + hash)
 
-            # Metadata first: it confirms Hydrus really has this exact file
-            # (non-null file_id) before anything is downloaded or written.
-            # Full metadata (with tags) is only needed for --skip-tagged.
-            try:
-                metadata = client.get_file_metadata(
-                    hashes=[hash],
-                    only_return_basic_information=not skip_tagged,
-                    include_services_object=False,
-                )
-            except CONNECTION_ERRORS:
-                # Hydrus is gone or busy: stop the batch (and retry, if on)
-                # rather than marking every remaining file as failed.
-                raise
-            except Exception as e:
-                log_result(hash, f"failed to fetch metadata from Hydrus: {e}")
-                skipped_count += 1
-                continue
-            file_meta, reason = hydrus_safety.metadata_row_for_hash(metadata, hash)
-            if file_meta is None:
-                log_result(hash, f"skipped: {reason}")
-                skipped_count += 1
-                continue
-            num_frames = file_meta.get("num_frames")
-            ext = (file_meta.get("ext") or "").lower()
-
-            # Skip files that already have this model's AI-generated marker
-            if skip_tagged and already_ai_tagged(file_meta):
-                log_result(hash, "already ai-tagged")
+            if "status" in prepared:
+                log_result(hash, prepared["status"])
                 skipped_count += 1
                 continue
 
-            # Skip formats that hang or aren't useful to tag
-            if ext in (".swf", ".fla", ".flash"):
-                log_result(hash, f"unsupported format {ext}")
-                skipped_count += 1
-                continue
-
-            try:
-                file = client.get_file(hash).content
-            except CONNECTION_ERRORS:
-                # Hydrus is gone or busy: stop the batch (and retry, if on)
-                # rather than marking every remaining file as failed.
-                raise
-            except Exception as e:
-                log_result(hash, f"failed to fetch from Hydrus: {e}")
-                skipped_count += 1
-                continue
-
-            if num_frames is None:
+            if "image" in prepared:
                 try:
-                    image = Image.open(BytesIO(file))
-                    ratings, tag_scores = integerator.interrogate(image)
+                    ratings, tag_scores = integerator.predict(prepared["image"])
                     threshold_local = threshold
                 except Exception as e:
                     log_result(hash, f"unsupported file: {e}")
@@ -1002,34 +1039,18 @@ def run_batch(settings, skip_resume, state):
                     continue
             else:
                 # Multi-frame (video / animated)
-                if num_frames >= 7:
-                    frames_indexes = np.round(np.linspace(0, num_frames, 7)[1:-1])
-                else:
-                    frames_indexes = [np.round(num_frames / 2)]
                 ratings, tag_scores = {}, {}
                 threshold_local = threshold * 2
                 successful_frames = 0
                 try:
-                    for index in frames_indexes:
-                        frame = None
-                        last_error = None
-                        # Prefer pyav when available; fall back to default backend
-                        for plugin in ("pyav", None):
-                            try:
-                                kwargs = {"index": int(index)}
-                                if plugin:
-                                    kwargs["plugin"] = plugin
-                                frame = iio.imread(BytesIO(file), extension=ext, **kwargs)
-                                break
-                            except Exception as e:  # noqa: BLE001 - try the next backend
-                                last_error = e
-                                continue
-                        if frame is None:
+                    for part in prepared["frames"]:
+                        if part[0] == "unread":
                             frames_unread += 1
-                            detail(f"  could not read frame {int(index)} of {hash}: {last_error}")
+                            detail(f"  could not read frame {int(part[1])} of {hash}: {part[2]}")
                             continue
-                        image = Image.fromarray(frame)
-                        rate, tag = integerator.interrogate(image)
+                        if part[0] == "error":
+                            raise part[1]
+                        rate, tag = integerator.predict(part[1])
                         if rate:
                             for r in rate:
                                 ratings[r] = ratings.get(r, 0) + rate[r]

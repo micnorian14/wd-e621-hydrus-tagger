@@ -72,6 +72,7 @@ Every setting is listed in `config.yaml.example` with its default value, and exp
 | `max_tags` | Most content tags added to one file (the best-scoring ones are kept) | `150` |
 | `request_timeout` | Seconds to wait for Hydrus to answer | `600` |
 | `cpu` | `true` = run the model on the processor (slower), `false` = graphics card, falling back to the processor if it can't | `false` |
+| `gpu_memory_limit` | Most graphics card memory the model may use, in GB, so it leaves room for other programs. 0 = no limit | `4` |
 | `ratings_only` | Only add the rating tag (like `rating:general`), no content tags | `false` |
 | `keep_underscores` | Whether to keep underscores in generated tags or not. `false` = replace underscores with a space instead | `false` |
 | `marker_style` | Which marker tag to write: `tagger` = `tagger:<model> (ai generated tags)`, `legacy` = `<model> ai generated tags` (what older versions wrote). Old-style markers still count as tagged while `recognize_legacy_marker` is on | `tagger` |
