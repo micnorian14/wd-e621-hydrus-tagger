@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import click
@@ -302,6 +303,54 @@ class GpuMemoryLimitTests(unittest.TestCase):
         self.assertNotIn("gpu_memory_limit", rc.HARD_FIELDS)
         self.assertNotIn("gpu_memory_limit", rc.SOFT_FIELDS)
 
+
+class CpuModeAndStopTests(unittest.TestCase):
+    def test_cpu_mode_never_passes_gpu_options(self):
+        # cpu: true drops the CUDA provider (and with it gpu_memory_limit), so the model runs on the CPU only.
+        seen = {}
+
+        class FakeSession:
+            def __init__(self, path, providers=None, **kw):
+                seen["providers"] = providers
+
+            def get_inputs(self):
+                return [type("I", (), {"shape": [1, 448, 448, 3]})()]
+
+        fake_ort = mock.MagicMock(__version__="0")
+        fake_ort.InferenceSession = FakeSession
+        tagger = interrogate.WaifuDiffusionInterrogator.__new__(interrogate.WaifuDiffusionInterrogator)
+        with mock.patch.dict(sys.modules, {"onnxruntime": fake_ort}), \
+                mock.patch.object(interrogate.onnx_loader, "is_installed", return_value=True), \
+                mock.patch.object(tagger, "findpaths", return_value=(Path("model.onnx"), Path("tags.csv")), create=True), \
+                mock.patch.object(interrogate.pd, "read_csv", return_value=pd.DataFrame({"name": ["a"]})), \
+                mock.patch.object(interrogate, "check_input_layout", return_value=None):
+            tagger.load(cpu=True, gpu_memory_limit=8)
+            self.assertEqual(seen["providers"], ["CPUExecutionProvider"])
+            tagger.load(cpu=False, gpu_memory_limit=8)
+            self.assertEqual(seen["providers"][0][0], "CUDAExecutionProvider")
+
+    def test_stop_while_waiting_for_a_slow_file_returns_at_once(self):
+        # Ctrl+C while the main loop waits for the next prepared file: leaving the with block stops the
+        # prefetcher, and the background threads are daemons, so a slow download/decode can't hold up exit.
+        release = threading.Event()
+
+        def slow(i):
+            release.wait(30)
+            return i
+
+        p = prefetch.OrderedPrefetcher(range(10), slow, workers=2, ahead=3)
+        self.assertTrue(all(t.daemon for t in p._threads))
+        started = time.monotonic()
+        try:
+            with p:
+                raise KeyboardInterrupt
+        except KeyboardInterrupt:
+            pass
+        self.assertLess(time.monotonic() - started, 2)
+        release.set()
+        for t in p._threads:
+            t.join(5)
+            self.assertFalse(t.is_alive())
 
 if __name__ == "__main__":
     unittest.main()
