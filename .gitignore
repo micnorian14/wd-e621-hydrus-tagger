@@ -17,3 +17,4 @@ model/*/*
 model/wd-eva02-tagger-2026-canary-onnx-v2/
 # Your own config, bat files and models
 local/
+__pycache__/
