@@ -48,10 +48,9 @@ To do so:
 7. Repeat steps 2 through 6, but under content select "tag siblings"
 
 ## CONFIGURATION:
-1. Copy the example config: in the root folder, run `copy config.yaml.example config.yaml` in cmd
+1. In the root folder, copy or rename `config.yaml.example` to `config.yaml`, and `input.txt.example` to `input.txt`.
 2. Edit config.yaml. At minimum set your Hydrus API `token`.
    - `tag_service` defaults to "A.I. Tags". If you named your tag service something else, change it here.
-   - config.yaml is git-ignored, so your token stays on your PC and won't be committed.
 
 Every setting is listed in `config.yaml.example` with its default value, and explained here:
 
@@ -112,7 +111,7 @@ The current models, such as [wd-eva02-large-tagger-v3](https://huggingface.co/Sm
 
 ## FOR NORMAL USE:
 1. Keep Hydrus OPEN.
-2. Put what you want tagged in `input.txt` (copy `input.txt.example` to start). Use one of these, one per line:
+2. Put what you want tagged in `input.txt`. Use one of these, one per line:
 	- **Hydrus search tags**, like a search page in Hydrus. A file must match all of them. System predicates work the same way they do in the Hydrus client. For example:
 		`creator:some_artist`
 		`system:filetype is image`
@@ -151,7 +150,7 @@ Multi-frame files (video, GIF, etc.) are sampled rather than tagged as a single 
 
 ### Safety checks
 - Tags only go to a **local** tag service. The built-in "my tags" service is refused unless you add `--allow-my-tags`, and tag repositories such as the PTR are never written to.
-- Tags you deleted from a file in Hydrus are not added back.
+- Tags you deleted from a file in Hydrus are not added back, unless `allow_readding_deleted_tags` is on.
 - A file is only tagged if Hydrus really has it.
 - Model tags that contain a colon, like `re:zero`, are sent so Hydrus keeps them whole instead of reading the first part as a namespace.
 - At most `max_tags` content tags (150 by default) are added to one file, best scores first.
@@ -181,7 +180,6 @@ python -m wd-hydrus-tagger evaluate-api 123_your_files_hash_456
 ```bash
 python -m wd-hydrus-tagger my-list.txt --limit 10
 ```
-`evaluate-api-batch` still works as another name for this, so older scripts keep working.
 
 Add `--help` after any command to see its options.
 
@@ -198,10 +196,6 @@ I then have another search page that collects all these newly identified furry f
 If you prefer a different model, create a new folder in the /model/ folder, put your .onnx and .csv file in there, then copy and paste an info.json from another folder and edit it appropriately. Then set `model:` in config.yaml (or use `--model`) to the new folder's name.
 
 You can send each model's tags to its own tag service if you'd like: create a new tag service and set `tag_service` (or use `--tag-service`). This might be useful if you want to delete wd-hydrus-tagger tags from furry files, or delete a tag service if/when a new, better tagging model comes out so you can re-tag everything.
-
-As of the latest version of this tagging tool, the way that the "ai generated tags" tags are made is different, meaning they very likely won't match the tags given to files processed by older versions. I recommend sibling-ing the previous tag to the newly created one, or vice versa.
-
-YOU MUST REBUILD THE VENV IF YOU MOVE OR RENAME THIS FOLDER
 
 # CREDITS:
 - SmilingWolf for the WD tagging models as well as some simple code to detect Kaomojis. (https://huggingface.co/SmilingWolf)
