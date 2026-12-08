@@ -5,7 +5,6 @@ If the root folder (the folder this .md file is in) has moved or has been rename
 ## REQUIREMENTS:
 * Windows 10 or later (other systems may work but aren't tested)
 * Python 3.11.x or 3.12.x
-* Git 2.45.2 or later
 * Hydrus Network with API key
 * A willingness to google stuff when things go wrong
 
@@ -94,20 +93,18 @@ I recommend starting with `dry-run.bat` and a small batch (for example `limit: 1
 ## (OPTIONAL) ENABLING GPU USE:
 `requirements.txt` installs onnxruntime-gpu, but it needs NVIDIA's CUDA and cuDNN libraries to actually use the graphics card. Without them the tool still works on the processor, just slower. When a batch starts, the console shows which one is in use: `GPU (CUDA)` or `CPU (GPU not available)`.
 
-The current models, such as [wd-eva02-large-tagger-v3](https://huggingface.co/SmilingWolf/wd-eva02-large-tagger-v3) or [wd-swinv2-tagger-v3](https://huggingface.co/SmilingWolf/wd-swinv2-tagger-v3), need CUDA 12.x and cuDNN 9.x.
+onnxruntime-gpu needs CUDA 12.x and cuDNN 9.x.
 
 > [!WARNING]
-> This was tested with CUDA 12.6.3 and cuDNN 9.5.1. For other versions, check the [onnxruntime requirements table](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html#requirements) to find a combination that matches your onnxruntime-gpu version.
+> Check the [onnxruntime requirements table](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html#requirements) for the CUDA and cuDNN versions that match your onnxruntime-gpu version.
 
 - Install [CUDA Toolkit 12.6.3](https://developer.nvidia.com/cuda-toolkit-archive). You only need the runtime libraries, so you can uncheck the other install options to keep the installation small.
-- Check that the CUDA installer added these folders to your Windows PATH:
+- Check that the CUDA installer added this folder to your Windows PATH:
 	- `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.6\bin`
-	- `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.6\libnvvp`
 - Install [cuDNN 9.5.1](https://developer.nvidia.com/cudnn-archive). By default it installs libraries for both CUDA 11.8 and CUDA 12.6; you can uncheck 11.8 if you don't need it.
 	- **VERY IMPORTANT!** The installer adds only the `\bin\` folder to your Windows PATH, which is incorrect!
 	- Edit the Windows PATH variable to match your CUDA version, so it looks like `C:\Program Files\NVIDIA\CUDNN\v9.5\bin\12.6`. Please **double check** this to avoid issues.
 - Make sure you have the **Visual C++ Redistributables** installed. A decent all-in-one package can be found [here](https://github.com/abbodi1406/vcredist) if you don't want to install each one manually.
-- `cpu: false` (the default) uses the graphics card when it can.
 
 ## FOR NORMAL USE:
 1. Keep Hydrus OPEN.
@@ -184,7 +181,7 @@ python -m wd-hydrus-tagger my-list.txt --limit 10
 Add `--help` after any command to see its options.
 
 ## RANDOM INFO:
-Everything has been confirmed to work on Windows 10. I've also read about other people getting everything (except GPU utilization) working on various linux distributions by changing the .bat files.
+Everything has been confirmed to work on Windows 10.
 If you do run into problems on other operating systems, the culprit is likely in `interrogate.py`, specifically where path() is invoked, or something to do with the .bat files and how they're written.
 
 The Z3D-E621-Convnext model doesn't tag content ratings but should provide much more accurate tags for furry artwork. `ratings_only: true` (or `--ratings-only`) with a WD model adds only the rating tag, no content tags. It never removes tags already on the file. So for furry art you can run the e621 model first, then a WD model with `--ratings-only` to add the rating.
