@@ -147,7 +147,8 @@ def sanitize_tags(tags, keep_namespace=False, keep_underscores=False):
         tag = tag.strip()
 
         if not keep_underscores and tag not in KAOMOJIS:
-            tag = tag.replace("_", " ").strip()
+            # Underscores become spaces; runs of spaces collapse to one (Hydrus does that anyway)
+            tag = " ".join(tag.replace("_", " ").split())
 
         if not tag:
             continue
@@ -162,6 +163,88 @@ def sanitize_tags(tags, keep_namespace=False, keep_underscores=False):
         out.append(tag)
 
     return out
+
+
+# --- Marker tags (the "this file was tagged by model X" tag) -----------------
+# Two spellings exist and both are always recognized:
+#   legacy: "<model> ai generated tags"               (older versions of this tool)
+#   tagger: "tagger:<model> (ai generated tags)"      (current default)
+# each with an optional "ratings only " part after the "tagger:" / at the front.
+MARKER_STYLES = ("tagger", "legacy")
+DEFAULT_MARKER_STYLE = "tagger"
+# Hydrus's built-in "all known tags" view; it holds the current tags of every service.
+ALL_KNOWN_TAGS_KEY = "616c6c206b6e6f776e2074616773"
+
+
+def marker_tag(modelname, ratings_only=False, style=DEFAULT_MARKER_STYLE):
+    """The marker tag this tool writes for a model, in the chosen style."""
+    prefix = "ratings only " if ratings_only else ""
+    if style == "legacy":
+        # Exactly what older versions wrote (underscores in the model name kept).
+        return f"{prefix}{modelname} ai generated tags".strip()
+    if style != "tagger":
+        raise ValueError(f"unknown marker style {style!r}")
+    marker = f"tagger:{prefix}{modelname} (ai generated tags)"
+    return sanitize_tags([marker], keep_namespace=True, keep_underscores=False)[0]
+
+
+def normalize_marker(tag):
+    """How a tag is compared with the markers: lowercase (Hydrus stores tags
+    lowercase), underscores as spaces, runs of spaces as one."""
+    return " ".join(tag.lower().replace("_", " ").split())
+
+
+def recognized_marker_styles(recognize_legacy=True):
+    """Marker styles that count as 'already tagged'. The new tagger: style always
+    counts; the old-style markers only when recognize_legacy is set."""
+    return MARKER_STYLES if recognize_legacy else ("tagger",)
+
+
+def marker_match_set(modelname, recognize_legacy=True):
+    """Every spelling (normalized) that counts as 'already tagged by this model'."""
+    out = set()
+    for style in recognized_marker_styles(recognize_legacy):
+        for ratings_only in (False, True):
+            out.add(normalize_marker(marker_tag(modelname, ratings_only, style)))
+    return frozenset(out)
+
+
+def marker_search_terms(modelname, recognize_legacy=True):
+    """The recognized markers as Hydrus search terms (for negative '-tag' searches)."""
+    terms = []
+    for style in recognized_marker_styles(recognize_legacy):
+        for ratings_only in (False, True):
+            raw = marker_tag(modelname, ratings_only, style)
+            terms.append(raw)
+            norm = " ".join(raw.replace("_", " ").split())  # Hydrus lowercases search terms itself
+            if norm != raw:
+                terms.append(norm)
+    return list(dict.fromkeys(terms))
+
+
+# Hydrus storage_tags status keys (Client API docs): "0" current, "1" pending,
+# "2" deleted, "3" petitioned.
+def has_current_marker(file_meta, match_set, service_key, include_deleted=False):
+    """True if the file has one of the markers on the target service or on 'all known
+    tags'. Current tags ("0") always count. Deleted tags ("2") count only when
+    include_deleted is set, i.e. when allow_readding_deleted_tags is off, because
+    Hydrus won't re-add a deleted tag then."""
+    if not isinstance(file_meta, dict):
+        return False
+    tags = file_meta.get("tags")
+    if not isinstance(tags, dict):
+        return False
+    statuses = ("0", "2") if include_deleted else ("0",)
+    for key in (service_key, ALL_KNOWN_TAGS_KEY):
+        service = tags.get(key)
+        storage = service.get("storage_tags") if isinstance(service, dict) else None
+        if not isinstance(storage, dict):
+            continue
+        for status in statuses:
+            for tag in storage.get(status) or []:
+                if isinstance(tag, str) and normalize_marker(tag) in match_set:
+                    return True
+    return False
 
 
 def select_tags(tag_scores, threshold, max_tags):

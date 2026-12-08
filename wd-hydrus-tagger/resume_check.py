@@ -27,7 +27,15 @@ SOFT_FIELDS = {
     "threshold": "threshold",
     "max_tags": "max tags",
     "skip_tagged": "--skip-tagged",
+    "keep_underscores": "keep underscores",
+    "marker_style": "marker style",
+    "allow_readding_deleted_tags": "allow re-adding deleted tags",
+    "recognize_legacy_marker": "recognize legacy marker",
 }
+# A log written before these settings existed was made by an older version,
+# which kept underscores and wrote the legacy marker.
+OLD_VERSION_DEFAULTS = {"keep_underscores": True, "marker_style": "legacy", "allow_readding_deleted_tags": False,
+                         "recognize_legacy_marker": True}
 
 
 def file_sha256(path):
@@ -38,7 +46,9 @@ def file_sha256(path):
     return h.hexdigest()
 
 
-def run_settings(model, inputfile, tags_mode, ratings_only, tag_service, threshold, max_tags, skip_tagged):
+def run_settings(model, inputfile, tags_mode, ratings_only, tag_service, threshold, max_tags, skip_tagged,
+                 keep_underscores=False, marker_style="tagger",
+                 allow_readding_deleted_tags=False, recognize_legacy_marker=True):
     return {
         "v": HEADER_VERSION,
         "model": str(model),
@@ -50,6 +60,10 @@ def run_settings(model, inputfile, tags_mode, ratings_only, tag_service, thresho
         "threshold": float(threshold),
         "max_tags": int(max_tags),
         "skip_tagged": bool(skip_tagged),
+        "keep_underscores": bool(keep_underscores),
+        "marker_style": str(marker_style),
+        "allow_readding_deleted_tags": bool(allow_readding_deleted_tags),
+        "recognize_legacy_marker": bool(recognize_legacy_marker),
     }
 
 
@@ -72,8 +86,9 @@ def compare(old, new):
     hard, soft = [], []
     for fields, out in ((HARD_FIELDS, hard), (SOFT_FIELDS, soft)):
         for key, label in fields.items():
-            if old.get(key) != new.get(key):
-                out.append((label, old.get(key), new.get(key)))
+            old_value = old.get(key, OLD_VERSION_DEFAULTS.get(key))
+            if old_value != new.get(key):
+                out.append((label, old_value, new.get(key)))
     return hard, soft
 
 

@@ -53,25 +53,32 @@ To do so:
    - `tag_service` defaults to "A.I. Tags". If you named your tag service something else, change it here.
    - config.yaml is git-ignored, so your token stays on your PC and won't be committed.
 
-Every setting is explained in `config.yaml.example`, and the values in it are the defaults. The ones you're most likely to change:
+Every setting is listed in `config.yaml.example` with its default value, and explained here:
 
 | Setting | What it does | Default |
 |---|---|---|
-| `input` | The text file that lists what to tag | `input.txt` |
+| `token` | Your Hydrus Client API access key (services > review services > local > client api). Keep it private | none, must be set |
+| `host` | Address of the Hydrus Client API | `http://127.0.0.1:45869` |
+| `input` | The text file that lists what to tag: Hydrus search tags or file hashes, one per line (see `input.txt.example`). Dropping a text file onto a bat uses that file instead | `input.txt` |
 | `mode` | `auto`, `tags` or `hashes` (how to read the input file) | `auto` |
 | `model` | Model folder inside `model` | `wd-v1-4-vit-tagger-v2` |
 | `threshold` | Lowest score (0 to 1) a tag needs to be kept | `0.35` |
 | `limit` | Stop after this many files are tagged. 0 = no limit | `0` |
 | `skip_tagged` | Skip files this model has already tagged | `false` |
-| `dry_run` | Do everything except write to Hydrus | `false` |
-| `retry` | Carry on by itself after a crash (see below) | `false` |
-| `verbose` | Show every detail in the console | `false` |
+| `dry_run` | Do everything except write to Hydrus; what would be sent goes to `dryrun.log` | `false` |
+| `retry` | If the batch crashes (for example Hydrus stops answering), wait and carry on where it left off. Stops if the same problem repeats before any file gets done | `false` |
+| `verbose` | Show every detail in the console (debug lines, one line per file). session.log always gets the details | `false` |
+| `privacy` | `true` = don't print each file's tags in the console | `true` |
 | `tag_service` | Name of the local tag service to write to | `A.I. Tags` |
 | `tag_service_key` | Pick the tag service by key instead (if two have the same name) | not set |
-| `max_tags` | Most content tags added to one file | `150` |
+| `max_tags` | Most content tags added to one file (the best-scoring ones are kept) | `150` |
 | `request_timeout` | Seconds to wait for Hydrus to answer | `600` |
-| `cpu` | `true` = run the model on the processor, `false` = graphics card | `false` |
+| `cpu` | `true` = run the model on the processor (slower), `false` = graphics card, falling back to the processor if it can't | `false` |
+| `ratings_only` | Only add the rating tag (like `rating:general`), no content tags | `false` |
 | `keep_underscores` | Whether to keep underscores in generated tags or not. `false` = replace underscores with a space instead | `false` |
+| `marker_style` | Which marker tag to write: `tagger` = `tagger:<model> (ai generated tags)`, `legacy` = `<model> ai generated tags` (what older versions wrote). Old-style markers still count as tagged while `recognize_legacy_marker` is on | `tagger` |
+| `allow_readding_deleted_tags` | `false` = tags you deleted in Hydrus stay deleted, and files whose AI marker you deleted are skipped. `true` = the tool may re-add tags you deleted, so leave it off unless you want a real redo (then deleting a file's marker makes it get tagged again) | `false` |
+| `recognize_legacy_marker` | `true` = count markers from older versions as already tagged so you don't redo your library. Turn off only if you want files tagged by older versions redone with the new marker | `true` |
 
 Flags typed after the command (or after `run.bat`) override config.yaml for that one run, for example `run.bat --limit 10`.
 
@@ -114,12 +121,14 @@ The current models, such as [wd-eva02-large-tagger-v3](https://huggingface.co/Sm
 
 The tool works out by itself whether the file holds tags or hashes. Blank lines and lines starting with `#` are ignored. If a file mixes both kinds, it stops and asks you to set `mode: tags` or `mode: hashes`.
 
-Every tagged file also gets a `rating:...` tag (if the model has ratings) and a marker tag naming the model, like `wd v1.4 vit v2 tagger ai generated tags`, so you can find or skip AI-tagged files later.
+Every tagged file also gets a `rating:...` tag (if the model has ratings) and a marker tag naming the model, like `tagger:wd v1.4 vit v2 tagger (ai generated tags)` (or `wd v1.4 vit v2 tagger ai generated tags` with `marker_style: legacy`), so you can find or skip AI-tagged files later.
+
+Files tagged by older versions keep their underscores (`long_hair`) and newly tagged files get spaces (`long hair`). Hydrus tag siblings can merge the two spellings for display.
 
 ### Skipping already-tagged files (`skip_tagged`)
-With search tags, the tool adds a negative search term for the current model's marker (for example `-wd eva02 large tagger v3 ai generated tags`), so Hydrus never returns those files. With hashes, each file is checked before it's tagged. The marker comes from the selected model's `info.json`, so it works for any model you have installed.
+With search tags, the tool adds a negative search term for the current model's marker (the `tagger:` style, plus the old style while `recognize_legacy_marker` is on, for example `-tagger:wd eva02 large tagger v3 (ai generated tags)`), so Hydrus never returns those files. With hashes, each file is checked before it's tagged. A marker counts if it is on your target tag service or on Hydrus's "all known tags" view. A marker you deleted still counts as done, unless `allow_readding_deleted_tags` is on. The marker comes from the selected model's `info.json`, so it works for any model you have installed.
 
-- This only skips files tagged by the model you are currently running. To also skip files tagged by an older model, add the inverse of its marker to your input file, for example `-wd v1.4 vit v2 tagger ai generated tags`. You can find the marker in that model's info.json (the modelname field).
+- This only skips files tagged by the model you are currently running. To also skip files tagged by an older model, add the inverse of its marker to your input file, for example `-tagger:wd v1.4 vit v2 tagger (ai generated tags)`, or `-wd v1.4 vit v2 tagger ai generated tags` for files tagged by older versions. You can find the marker in that model's info.json (the modelname field).
 
 ### Stopping after N tagged files (`limit`)
 `limit` stops the batch after that many files have been tagged. Skipped files don't count. If your search has no `system:limit`, the tool adds one (`system:limit is N*20`) so Hydrus doesn't return the entire database when you only want a small batch. If you already put a `system:limit` in your search, that one is kept.
@@ -149,7 +158,7 @@ Multi-frame files (video, GIF, etc.) are sampled rather than tagged as a single 
 - Your API token is never printed or written to the logs.
 
 ### The console
-By default the console shows a few lines about the run, one progress bar with counts and time left, a short line for each file that had a problem, and a summary at the end. Colours: blue for the startup lines, yellow for problems and notices, red for errors, green for the summary. There are no colours when the output goes to a file or `NO_COLOR` is set. For every detail (debug lines, one line per file), use `--verbose` or `verbose: true`. `privacy: false` also prints each file's tags.
+By default the console shows a few lines about the run, one progress bar with counts and time left, a short line for each file that had a problem, and a summary at the end. Colours: blue for the startup lines, yellow for problems and notices, red for errors, green for the summary. There are no colours when the output goes to a file or `NO_COLOR` is set. For every detail (debug lines, one line per file), use `--verbose` or `verbose: true`. `privacy: false` also prints each file's tags. When you use search tags, the startup lines list each search term (terms the tool adds itself, like the flash exclusion and marker exclusions, are marked `(added)`); hash lists only show a count. If you resume an unfinished batch after changing `keep_underscores`, `marker_style`, `recognize_legacy_marker` or `allow_readding_deleted_tags`, a yellow note tells you what changed.
 
 ## Running in CLI
 `run.bat` runs `python -m wd-hydrus-tagger`. With no command, that runs a batch using config.yaml. Every setting can also be given as a flag. To see all of them:
@@ -200,5 +209,6 @@ YOU MUST REBUILD THE VENV IF YOU MOVE OR RENAME THIS FOLDER
 - Garbevoir for the wd-e621-hydrus-tagger edit this fork builds on, including the local model folders with info.json, E621 model support, ratings-only tagging, tag service selection and the setup guide this README grew from. (https://github.com/Garbevoir/wd-e621-hydrus-tagger)
 - Zack3d (furzacky) for the E621 tagging model. (https://discord.com/channels/754509198674362388/1065785788698218526) (https://discord.gg/BDFpq9Yb7K)
 - Assamber for the video and animated file sampling support! (https://github.com/Assamber/wd-e621-hydrus-tagger)
+- Anomalous-Sentiment for the `tagger:` marker, the `keep_underscores` option, the shared marker builder, kaomoji handling and the deleted-tag fixes (PR #1). (https://github.com/Anomalous-Sentiment)
 - This moderator on the Nvidia developer forums for providing safe downloads for zlibwapi.dll. (https://forums.developer.nvidia.com/t/could-not-load-library-cudnn-cnn-infer64-8-dll-error-code-193/218437/16)
 - Hydrus Dev for developing and improving hydrus nonstop for several years, the real G.O.A.T. (https://hydrusnetwork.github.io/hydrus/index.html)

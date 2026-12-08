@@ -216,7 +216,7 @@ def provider_name(integerator, cpu):
     return "CPU" if cpu else "CPU (GPU not available)"
 
 
-def common_settings(config, cpu, model, threshold, max_tags, keep_underscores=None):
+def common_settings(config, cpu, model, threshold, max_tags, keep_underscores=None, marker_style=None, allow_readding_deleted_tags=None, recognize_legacy_marker=None):
     """Settings shared by every command: CLI flag, then config.yaml, then built-in default."""
     settings = {
         "cpu": to_bool(resolve(cpu, "cpu", False, config)),
@@ -224,7 +224,16 @@ def common_settings(config, cpu, model, threshold, max_tags, keep_underscores=No
         "threshold": resolve(threshold, "threshold", DEFAULT_THRESHOLD, config),
         "max_tags": resolve(max_tags, "max_tags", hydrus_safety.DEFAULT_MAX_TAGS, config),
         "keep_underscores": to_bool(resolve(keep_underscores, "keep_underscores", False, config)),
+        "marker_style": str(resolve(marker_style, "marker_style", hydrus_safety.DEFAULT_MARKER_STYLE, config)).strip().lower(),
     }
+    settings["allow_readding_deleted_tags"] = to_bool(resolve(allow_readding_deleted_tags, "allow_readding_deleted_tags", False, config))
+    settings["recognize_legacy_marker"] = to_bool(resolve(recognize_legacy_marker, "recognize_legacy_marker", True, config))
+    # Writing the old-style marker but not recognizing it would re-tag the same files forever.
+    settings["legacy_marker_forced"] = settings["marker_style"] == "legacy" and not settings["recognize_legacy_marker"]
+    if settings["legacy_marker_forced"]:
+        settings["recognize_legacy_marker"] = True
+    if settings["marker_style"] not in hydrus_safety.MARKER_STYLES:
+        raise click.UsageError(f"marker_style must be one of {', '.join(hydrus_safety.MARKER_STYLES)} (got '{settings['marker_style']}')")
     try:
         warning = hydrus_safety.check_threshold(settings["threshold"])
         settings["threshold"] = float(settings["threshold"])
@@ -236,9 +245,9 @@ def common_settings(config, cpu, model, threshold, max_tags, keep_underscores=No
     return settings
 
 
-def api_settings(config, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, keep_underscores=None):
+def api_settings(config, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, keep_underscores=None, marker_style=None, allow_readding_deleted_tags=None, recognize_legacy_marker=None):
     """Settings for the Hydrus commands."""
-    settings = common_settings(config, cpu, model, threshold, max_tags, keep_underscores=keep_underscores)
+    settings = common_settings(config, cpu, model, threshold, max_tags, keep_underscores=keep_underscores, marker_style=marker_style, allow_readding_deleted_tags=allow_readding_deleted_tags, recognize_legacy_marker=recognize_legacy_marker)
     settings["token"] = resolve(token, "token", None, config)
     if not settings["token"]:
         raise click.UsageError("API token required. Set 'token' in config.yaml or pass --token")
@@ -280,17 +289,11 @@ def pick_rating(modelinfo, ratings):
         return None
     return max(ratings, key=lambda k: ratings[k])
 
-def build_model_marker(modelinfo, ratings_only=False):
-    prefix = "ratings only " if ratings_only else ""
-    marker = f"tagger:{prefix}{modelinfo['modelname']} (ai generated tags)"
+def build_model_marker(modelinfo, ratings_only=False, style=hydrus_safety.DEFAULT_MARKER_STYLE):
+    return hydrus_safety.marker_tag(modelinfo['modelname'], ratings_only, style)
 
-    return hydrus_safety.sanitize_tags(
-        [marker],
-        keep_namespace=True,
-        keep_underscores=False
-    )[0]
 
-def build_tags(modelinfo, ratings, tag_scores, threshold, max_tags, ratings_only, *, keep_underscores=False):
+def build_tags(modelinfo, ratings, tag_scores, threshold, max_tags, ratings_only, *, keep_underscores=False, marker_style=hydrus_safety.DEFAULT_MARKER_STYLE):
     """Return (rating, content_tags, final_tags). final_tags is exactly what gets sent."""
     rating = pick_rating(modelinfo, ratings)
 
@@ -304,7 +307,7 @@ def build_tags(modelinfo, ratings, tag_scores, threshold, max_tags, ratings_only
     if rating:
         own.append("rating:" + rating)
 
-    own.append(build_model_marker(modelinfo, ratings_only))
+    own.append(build_model_marker(modelinfo, ratings_only, marker_style))
 
     final = list(dict.fromkeys(content + own))
     return rating, content, final
@@ -366,6 +369,19 @@ HELP = {
     "Preserve underscores in model-generated tags. "
     "Kaomojis are always preserved. "
     "[config: keep_underscores, default off]"),
+    "marker_style": (
+    "Which marker tag to write: tagger = 'tagger:<model> (ai generated tags)', "
+    "legacy = '<model> ai generated tags' (older versions). Old markers still count as tagged unless recognize_legacy_marker is off. "
+    "[config: marker_style, default tagger]"),
+    "allow_readding_deleted_tags": (
+    "Let the tool re-add tags you previously deleted in Hydrus. Off = deleted tags stay deleted, "
+    "and files whose marker was deleted are skipped. On = deleted tags are re-added, and deleting a "
+    "file's marker makes it get tagged again. "
+    "[config: allow_readding_deleted_tags, default off]"),
+    "recognize_legacy_marker": (
+    "Count markers from older versions ('<model> ai generated tags') as already tagged, so those "
+    "files are skipped. Off = files tagged by older versions are redone with the new marker. "
+    "[config: recognize_legacy_marker, default on]"),
     "verbose": "Show every detail: DEBUG lines, one line per file, full service key. [config: verbose, default off]",
 }
 
@@ -382,15 +398,17 @@ HELP = {
     default=None,
     help=HELP["keep_underscores"]
 )
-def evaluate(filename, cpu, model, threshold, max_tags, verbose, keep_underscores):
+@click.option("--marker-style", type=click.Choice(hydrus_safety.MARKER_STYLES, case_sensitive=False), default=None, help=HELP["marker_style"])
+@click.option("--allow-readding-deleted-tags/--no-allow-readding-deleted-tags", default=None, help=HELP["allow_readding_deleted_tags"])
+def evaluate(filename, cpu, model, threshold, max_tags, verbose, keep_underscores, marker_style, allow_readding_deleted_tags):
     """Tag one image file on disk and print the tags. Nothing is sent to Hydrus."""
     config = load_config()
     apply_verbose(verbose, config)
-    settings = common_settings(config, cpu, model, threshold, max_tags, keep_underscores=keep_underscores)
+    settings = common_settings(config, cpu, model, threshold, max_tags, keep_underscores=keep_underscores, marker_style=marker_style, allow_readding_deleted_tags=allow_readding_deleted_tags)
     modelinfo, integerator = load_model(settings["model"], settings["cpu"])
     image = Image.open(filename)
     ratings, tag_scores = integerator.interrogate(image)
-    rating, content, _ = build_tags(modelinfo, ratings, tag_scores, settings["threshold"], settings["max_tags"], False, keep_underscores=settings["keep_underscores"])
+    rating, content, _ = build_tags(modelinfo, ratings, tag_scores, settings["threshold"], settings["max_tags"], False, keep_underscores=settings["keep_underscores"], marker_style=settings["marker_style"])
     click.echo("rating: " + (rating or "none"))
     click.echo("tags: " + ", ".join(content))
 
@@ -414,14 +432,17 @@ def evaluate(filename, cpu, model, threshold, max_tags, verbose, keep_underscore
     default=None,
     help=HELP["keep_underscores"]
 )
-def evaluate_api(hash, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, dry_run, allow_my_tags, verbose, keep_underscores):
+@click.option("--marker-style", type=click.Choice(hydrus_safety.MARKER_STYLES, case_sensitive=False), default=None, help=HELP["marker_style"])
+@click.option("--allow-readding-deleted-tags/--no-allow-readding-deleted-tags", default=None, help=HELP["allow_readding_deleted_tags"])
+@click.option("--recognize-legacy-marker/--no-recognize-legacy-marker", default=None, help=HELP["recognize_legacy_marker"])
+def evaluate_api(hash, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, dry_run, allow_my_tags, verbose, keep_underscores, marker_style, allow_readding_deleted_tags, recognize_legacy_marker):
     """Tag one file in Hydrus, given its sha256 hash."""
     file_hash = hydrus_safety.normalize_hash(hash)
     if file_hash is None:
         raise click.UsageError(f"'{hash}' is not a sha256 hash (64 hex characters)")
     config = load_config()
     apply_verbose(verbose, config)
-    settings = api_settings(config, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy,keep_underscores=keep_underscores)
+    settings = api_settings(config, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, keep_underscores=keep_underscores, marker_style=marker_style, allow_readding_deleted_tags=allow_readding_deleted_tags, recognize_legacy_marker=recognize_legacy_marker)
 
     modelinfo, integerator = load_model(settings["model"], settings["cpu"])
     if settings["ratings_only"] and not modelinfo['ratingsflag']:
@@ -436,7 +457,7 @@ def evaluate_api(hash, token, cpu, model, threshold, max_tags, host, tag_service
     image_bytes = BytesIO(client.get_file(file_hash).content)
     image = Image.open(image_bytes)
     ratings, tag_scores = integerator.interrogate(image)
-    rating, content, final_tags = build_tags(modelinfo, ratings, tag_scores, settings["threshold"], settings["max_tags"], settings["ratings_only"], keep_underscores=settings["keep_underscores"])
+    rating, content, final_tags = build_tags(modelinfo, ratings, tag_scores, settings["threshold"], settings["max_tags"], settings["ratings_only"], keep_underscores=settings["keep_underscores"], marker_style=settings["marker_style"])
 
     if not settings["privacy"]:
         click.echo("rating: " + (rating or "none"))
@@ -448,7 +469,7 @@ def evaluate_api(hash, token, cpu, model, threshold, max_tags, host, tag_service
     client.add_tags(
         hashes=[file_hash],
         service_keys_to_tags={service[0]: final_tags},
-        override_previously_deleted_mappings=False,
+        override_previously_deleted_mappings=settings["allow_readding_deleted_tags"],
     )
     click.echo(f"Added {len(final_tags)} tags to {file_hash}")
 
@@ -477,6 +498,9 @@ BATCH_PARAMS = [
     click.option(
     "--keep-underscores/--no-keep-underscores", default=None, help=HELP["keep_underscores"]
 ),
+    click.option("--marker-style", type=click.Choice(hydrus_safety.MARKER_STYLES, case_sensitive=False), default=None, help=HELP["marker_style"]),
+    click.option("--allow-readding-deleted-tags/--no-allow-readding-deleted-tags", default=None, help=HELP["allow_readding_deleted_tags"]),
+    click.option("--recognize-legacy-marker/--no-recognize-legacy-marker", default=None, help=HELP["recognize_legacy_marker"])
 ]
 
 
@@ -510,11 +534,11 @@ def evaluate_api_batch(**kwargs):
 
 
 def batch_settings(config, input_path, mode, tags_flag, model, threshold, max_tags, limit, skip_tagged,
-                   ratings_only, dry_run, retry, skip_resume, token, host, tag_service, cpu, privacy, allow_my_tags, verbose, keep_underscores=None):
+                   ratings_only, dry_run, retry, skip_resume, token, host, tag_service, cpu, privacy, allow_my_tags, verbose, keep_underscores=None, marker_style=None, allow_readding_deleted_tags=None, recognize_legacy_marker=None):
     """Every batch setting, from flags first, then config.yaml, then defaults.
     Also reads the input file, so mistakes stop the run before Hydrus is contacted."""
     apply_verbose(verbose, config)
-    settings = api_settings(config, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, keep_underscores=keep_underscores)
+    settings = api_settings(config, token, cpu, model, threshold, max_tags, host, tag_service, ratings_only, privacy, keep_underscores=keep_underscores, marker_style=marker_style, allow_readding_deleted_tags=allow_readding_deleted_tags, recognize_legacy_marker=recognize_legacy_marker)
 
     if tags_flag:
         if mode is not None and mode.lower() != "tags":
@@ -622,6 +646,9 @@ def run_batch(settings, skip_resume, state):
             options.append("retry on")
         if options:
             console.info("Options:", ", ".join(options))
+    if settings["legacy_marker_forced"]:
+        console.warn("Warning: marker_style is 'legacy' but recognize_legacy_marker is off, so old-style markers "
+                     "are still recognized; otherwise the same files would be tagged again on every run.")
     resume_note = None
 
     if dry_run:
@@ -642,6 +669,9 @@ def run_batch(settings, skip_resume, state):
         settings["model"], inputfile, tags_mode, ratings_only,
         settings["tag_service_key"] or settings["tag_service"],
         threshold, max_tags, skip_tagged,
+        settings["keep_underscores"], settings["marker_style"],
+        settings["allow_readding_deleted_tags"],
+        settings["recognize_legacy_marker"],
     )
 
     # Resume check loads what was already processed so we can exclude it
@@ -727,15 +757,15 @@ def run_batch(settings, skip_resume, state):
     service_key = service[0]
     console.info("Target:", describe_service(service))
 
-    expected_markers = frozenset({
-        build_model_marker(modelinfo, ratings_only=False),
-        build_model_marker(modelinfo, ratings_only=True)
-    })
+    # Every spelling of this model's marker counts as "already tagged", whichever
+    # marker_style is being written now.
+    marker_matches = hydrus_safety.marker_match_set(modelinfo['modelname'], settings["recognize_legacy_marker"])
 
     if hashes is None:
         raw_hashes = []
     elif tags_mode:
         search_tags = list(settings["entries"])
+        user_term_count = len(search_tags)
         # --limit stops the run after N successful tags. It does not override
         # a system:limit the user put in the search. If they didn't set one,
         # add a safety cap so we don't pull the entire database.
@@ -758,7 +788,7 @@ def run_batch(settings, skip_resume, state):
         # own marker so it works for any model the user has installed.
         # Note: Files excluded in the tag search here won't be counted in the skip count.
         if skip_tagged:
-            for marker in expected_markers:
+            for marker in hydrus_safety.marker_search_terms(modelinfo['modelname'], settings["recognize_legacy_marker"]):
                 negative = "-" + marker
 
                 if negative not in search_tags and marker not in search_tags:
@@ -802,6 +832,10 @@ def run_batch(settings, skip_resume, state):
         found_text += f", {found_count - len(hashes)} already done, {len(hashes)} to go"
     if invalid:
         found_text += f" ({len(invalid)} lines that aren't hashes ignored)"
+    if tags_mode and not state.get("queries_shown"):
+        state["queries_shown"] = True
+        for label, text in console.query_lines(search_tags[:user_term_count], search_tags[user_term_count:]):
+            console.info(label, text)
     console.info("Found:", found_text)
 
     # Fresh batch: write the debug block, then the limit header. Hashes are
@@ -893,16 +927,12 @@ def run_batch(settings, skip_resume, state):
         if not file_meta:
             return False
 
-        current_tags = (
-            file_meta
-            .get("tags", {})
-            .get(service_key, {})
-            .get("storage_tags", {})
-            .get("0", [])
+        # Counted: a marker on the target service or on "all known tags". A deleted
+        # marker also counts unless allow_readding_deleted_tags is on.
+        return hydrus_safety.has_current_marker(
+            file_meta, marker_matches, service_key,
+            include_deleted=not settings["allow_readding_deleted_tags"],
         )
-
-        # Return True if either expected marker is currently present.
-        return not expected_markers.isdisjoint(current_tags)
 
     with progress:
         for hash in hashes:
@@ -1010,7 +1040,7 @@ def run_batch(settings, skip_resume, state):
                     skipped_count += 1
                     continue
 
-            rating, content, final_tags = build_tags(modelinfo, ratings, tag_scores, threshold_local, max_tags, ratings_only, keep_underscores=settings["keep_underscores"])
+            rating, content, final_tags = build_tags(modelinfo, ratings, tag_scores, threshold_local, max_tags, ratings_only, keep_underscores=settings["keep_underscores"], marker_style=settings["marker_style"])
 
             if not privacy:
                 if console.verbose:
@@ -1035,7 +1065,7 @@ def run_batch(settings, skip_resume, state):
                 client.add_tags(
                     hashes=[hash],
                     service_keys_to_tags={service_key: final_tags},
-                    override_previously_deleted_mappings=False,
+                    override_previously_deleted_mappings=settings["allow_readding_deleted_tags"],
                 )
                 # Only mark as done after a successful write
                 log_result(hash, "OK")

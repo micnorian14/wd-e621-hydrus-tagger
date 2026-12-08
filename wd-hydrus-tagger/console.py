@@ -98,6 +98,24 @@ def info(label, value):
     click.echo(highlight(f"{label:<8} {value}", BLUE))
 
 
+def query_lines(user_terms, added_terms=(), max_shown=12, max_len=100):
+    """Startup 'Queries:' block for a search-tag input: one query per line, like the
+    dedupe tool's 'Custom Query:' line. Terms the tool adds itself (flash filter,
+    skip-tagged marker exclusions, limit cap) are marked '(added)'. Long lists and
+    very long terms are cut short. Returns plain-text lines (colour is added by info)."""
+    items = [(str(t), False) for t in user_terms] + [(str(t), True) for t in added_terms]
+    lines = []
+    shown = items[:max_shown]
+    for i, (term, added) in enumerate(shown):
+        if len(term) > max_len:
+            term = term[:max_len - 3] + "..."
+        text = term + (" (added)" if added else "")
+        lines.append(("Queries:" if i == 0 else "", text))
+    if len(items) > max_shown:
+        lines.append(("", f"... and {len(items) - max_shown} more"))
+    return lines
+
+
 def success(text):
     click.echo(highlight(text, GREEN))
 

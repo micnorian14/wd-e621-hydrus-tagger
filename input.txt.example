@@ -9,7 +9,7 @@
 #
 #      system:filetype is image
 #      system:limit is 500
-#      -wd v1.4 vit tagger v2 ai generated tags
+#      -tagger:wd v1.4 vit tagger v2 (ai generated tags)
 #
 # 2) File hashes (sha256), one per line. In Hydrus: select files, then
 #    right-click > share > copy > hashes > sha256. For example:
